@@ -1,0 +1,1356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ChatApp - Real-Time Messaging</title>
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/firebase/9.22.0/firebase-app-compat.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/firebase/9.22.0/firebase-auth-compat.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/firebase/9.22.0/firebase-firestore-compat.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/firebase/9.22.0/firebase-storage-compat.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        .chat-scrollbar::-webkit-scrollbar {
+            width: 6px;
+        }
+        .chat-scrollbar::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        .chat-scrollbar::-webkit-scrollbar-thumb {
+            background: #cbd5e1;
+            border-radius: 3px;
+        }
+        .chat-scrollbar::-webkit-scrollbar-thumb:hover {
+            background: #94a3b8;
+        }
+        .dark .chat-scrollbar::-webkit-scrollbar-thumb {
+            background: #475569;
+        }
+        .dark .chat-scrollbar::-webkit-scrollbar-thumb:hover {
+            background: #64748b;
+        }
+        .message-bubble {
+            animation: fadeInUp 0.3s ease-out;
+        }
+        @keyframes fadeInUp {
+            from {
+                opacity: 0;
+                transform: translateY(10px);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0);
+            }
+        }
+        .typing-indicator {
+            animation: pulse 1.5s infinite;
+        }
+        .emoji-picker {
+            position: absolute;
+            bottom: 100%;
+            right: 0;
+            background: white;
+            border: 1px solid #e5e7eb;
+            border-radius: 8px;
+            padding: 8px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.1);
+            display: grid;
+            grid-template-columns: repeat(8, 1fr);
+            gap: 4px;
+            max-height: 200px;
+            overflow-y: auto;
+        }
+        .dark .emoji-picker {
+            background: #374151;
+            border-color: #4b5563;
+        }
+        .file-drop-zone {
+            transition: all 0.3s ease;
+        }
+        .file-drop-zone.drag-over {
+            background-color: rgba(59, 130, 246, 0.1);
+            border-color: #3b82f6;
+        }
+        .notification-toast {
+            animation: slideInRight 0.3s ease-out;
+        }
+        @keyframes slideInRight {
+            from {
+                transform: translateX(100%);
+                opacity: 0;
+            }
+            to {
+                transform: translateX(0);
+                opacity: 1;
+            }
+        }
+    </style>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        primary: {
+                            50: '#eff6ff',
+                            500: '#3b82f6',
+                            600: '#2563eb',
+                            700: '#1d4ed8',
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useEffect, useRef, useCallback, useMemo } = React;
+
+        // Firebase configuration (replace with your config)
+        // For Firebase JS SDK v7.20.0 and later, measurementId is optional
+const firebaseConfig = {
+  apiKey: "AIzaSyBD3pcDNs-vkHgQ01JN3gyQe8slbuH7XIw",
+  authDomain: "chatapp-s1.firebaseapp.com",
+  projectId: "chatapp-s1",
+  storageBucket: "chatapp-s1.firebasestorage.app",
+  messagingSenderId: "304944511075",
+  appId: "1:304944511075:web:75cd4a5130bbc0d7332056",
+  measurementId: "G-GWHFXTR87N"
+};
+        // Initialize Firebase
+        firebase.initializeApp(firebaseConfig);
+        const auth = firebase.auth();
+        const db = firebase.firestore();
+        const storage = firebase.storage();
+
+        // Context for global state
+        const AppContext = React.createContext();
+
+        // Utility functions
+        const formatTime = (timestamp) => {
+            if (!timestamp) return '';
+            const date = timestamp.toDate ? timestamp.toDate() : new Date(timestamp);
+            return date.toLocaleTimeString('en-US', { 
+                hour: '2-digit', 
+                minute: '2-digit',
+                hour12: true 
+            });
+        };
+
+        const formatDate = (timestamp) => {
+            if (!timestamp) return '';
+            const date = timestamp.toDate ? timestamp.toDate() : new Date(timestamp);
+            const today = new Date();
+            const yesterday = new Date(today);
+            yesterday.setDate(yesterday.getDate() - 1);
+
+            if (date.toDateString() === today.toDateString()) {
+                return 'Today';
+            } else if (date.toDateString() === yesterday.toDateString()) {
+                return 'Yesterday';
+            } else {
+                return date.toLocaleDateString('en-US', { 
+                    month: 'short', 
+                    day: 'numeric',
+                    year: date.getFullYear() !== today.getFullYear() ? 'numeric' : undefined
+                });
+            }
+        };
+
+        const generateId = () => Math.random().toString(36).substring(2) + Date.now().toString(36);
+
+        // Authentication Component
+        const AuthScreen = ({ onAuth }) => {
+            const [isLogin, setIsLogin] = useState(true);
+            const [formData, setFormData] = useState({ email: '', password: '', confirmPassword: '', displayName: '' });
+            const [loading, setLoading] = useState(false);
+            const [error, setError] = useState('');
+
+            const handleSubmit = async (e) => {
+                e.preventDefault();
+                setLoading(true);
+                setError('');
+
+                try {
+                    if (isLogin) {
+                        const result = await auth.signInWithEmailAndPassword(formData.email, formData.password);
+                        onAuth(result.user);
+                    } else {
+                        if (formData.password !== formData.confirmPassword) {
+                            throw new Error('Passwords do not match');
+                        }
+                        const result = await auth.createUserWithEmailAndPassword(formData.email, formData.password);
+                        await result.user.updateProfile({ displayName: formData.displayName });
+                        
+                        // Create user document
+                        await db.collection('users').doc(result.user.uid).set({
+                            username: formData.displayName.toLowerCase().replace(/\s+/g, ''),
+                            displayName: formData.displayName,
+                            email: formData.email,
+                            profilePicture: '',
+                            bio: '',
+                            isOnline: true,
+                            lastSeen: firebase.firestore.FieldValue.serverTimestamp(),
+                            createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                            settings: {
+                                theme: 'light',
+                                notifications: true,
+                                privacy: { lastSeen: 'everyone', profilePicture: 'everyone' }
+                            }
+                        });
+                        
+                        onAuth(result.user);
+                    }
+                } catch (err) {
+                    setError(err.message);
+                }
+                setLoading(false);
+            };
+
+            const signInWithGoogle = async () => {
+                setLoading(true);
+                try {
+                    const provider = new firebase.auth.GoogleAuthProvider();
+                    const result = await auth.signInWithPopup(provider);
+                    
+                    // Check if user document exists, create if not
+                    const userDoc = await db.collection('users').doc(result.user.uid).get();
+                    if (!userDoc.exists) {
+                        await db.collection('users').doc(result.user.uid).set({
+                            username: result.user.displayName.toLowerCase().replace(/\s+/g, ''),
+                            displayName: result.user.displayName,
+                            email: result.user.email,
+                            profilePicture: result.user.photoURL || '',
+                            bio: '',
+                            isOnline: true,
+                            lastSeen: firebase.firestore.FieldValue.serverTimestamp(),
+                            createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                            settings: {
+                                theme: 'light',
+                                notifications: true,
+                                privacy: { lastSeen: 'everyone', profilePicture: 'everyone' }
+                            }
+                        });
+                    }
+                    
+                    onAuth(result.user);
+                } catch (err) {
+                    setError(err.message);
+                }
+                setLoading(false);
+            };
+
+            return (
+                <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 flex items-center justify-center p-4">
+                    <div className="bg-white rounded-2xl shadow-xl p-8 w-full max-w-md">
+                        <div className="text-center mb-8">
+                            <div className="bg-blue-500 text-white rounded-full w-16 h-16 flex items-center justify-center mx-auto mb-4">
+                                <i className="fas fa-comments text-2xl"></i>
+                            </div>
+                            <h1 className="text-3xl font-bold text-gray-800">ChatApp</h1>
+                            <p className="text-gray-600 mt-2">Connect with friends instantly</p>
+                        </div>
+
+                        {error && (
+                            <div className="bg-red-50 border border-red-200 text-red-600 px-4 py-3 rounded-lg mb-4">
+                                {error}
+                            </div>
+                        )}
+
+                        <form onSubmit={handleSubmit} className="space-y-4">
+                            {!isLogin && (
+                                <input
+                                    type="text"
+                                    placeholder="Display Name"
+                                    value={formData.displayName}
+                                    onChange={(e) => setFormData({ ...formData, displayName: e.target.value })}
+                                    className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                                    required
+                                />
+                            )}
+                            <input
+                                type="email"
+                                placeholder="Email"
+                                value={formData.email}
+                                onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                                required
+                            />
+                            <input
+                                type="password"
+                                placeholder="Password"
+                                value={formData.password}
+                                onChange={(e) => setFormData({ ...formData, password: e.target.value })}
+                                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                                required
+                            />
+                            {!isLogin && (
+                                <input
+                                    type="password"
+                                    placeholder="Confirm Password"
+                                    value={formData.confirmPassword}
+                                    onChange={(e) => setFormData({ ...formData, confirmPassword: e.target.value })}
+                                    className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                                    required
+                                />
+                            )}
+                            <button
+                                type="submit"
+                                disabled={loading}
+                                className="w-full bg-blue-500 text-white py-3 rounded-lg hover:bg-blue-600 transition-colors disabled:opacity-50"
+                            >
+                                {loading ? (
+                                    <i className="fas fa-spinner fa-spin mr-2"></i>
+                                ) : null}
+                                {isLogin ? 'Sign In' : 'Create Account'}
+                            </button>
+                        </form>
+
+                        <div className="mt-6">
+                            <div className="relative">
+                                <div className="absolute inset-0 flex items-center">
+                                    <div className="w-full border-t border-gray-300"></div>
+                                </div>
+                                <div className="relative flex justify-center text-sm">
+                                    <span className="px-2 bg-white text-gray-500">Or continue with</span>
+                                </div>
+                            </div>
+
+                            <button
+                                onClick={signInWithGoogle}
+                                disabled={loading}
+                                className="mt-4 w-full flex items-center justify-center px-4 py-3 border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors"
+                            >
+                                <svg className="w-5 h-5 mr-2" viewBox="0 0 24 24">
+                                    <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
+                                    <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
+                                    <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"/>
+                                    <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
+                                </svg>
+                                Sign in with Google
+                            </button>
+                        </div>
+
+                        <p className="mt-6 text-center text-gray-600">
+                            {isLogin ? "Don't have an account? " : "Already have an account? "}
+                            <button
+                                onClick={() => setIsLogin(!isLogin)}
+                                className="text-blue-500 hover:underline"
+                            >
+                                {isLogin ? 'Create one' : 'Sign in'}
+                            </button>
+                        </p>
+                    </div>
+                </div>
+            );
+        };
+
+        // Profile Modal Component
+        const ProfileModal = ({ isOpen, onClose, user, currentUser }) => {
+            const [profile, setProfile] = useState(null);
+            const [loading, setLoading] = useState(true);
+
+            useEffect(() => {
+                if (isOpen && user) {
+                    const fetchProfile = async () => {
+                        try {
+                            const doc = await db.collection('users').doc(user.uid || user.id).get();
+                            if (doc.exists) {
+                                setProfile({ id: doc.id, ...doc.data() });
+                            }
+                        } catch (error) {
+                            console.error('Error fetching profile:', error);
+                        }
+                        setLoading(false);
+                    };
+                    fetchProfile();
+                }
+            }, [isOpen, user]);
+
+            if (!isOpen) return null;
+
+            return (
+                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+                    <div className="bg-white dark:bg-gray-800 rounded-lg max-w-md w-full p-6">
+                        <div className="flex justify-between items-center mb-6">
+                            <h2 className="text-xl font-semibold text-gray-800 dark:text-white">
+                                {profile?.displayName || 'Profile'}
+                            </h2>
+                            <button onClick={onClose} className="text-gray-500 hover:text-gray-700">
+                                <i className="fas fa-times"></i>
+                            </button>
+                        </div>
+
+                        {loading ? (
+                            <div className="text-center py-8">
+                                <i className="fas fa-spinner fa-spin text-2xl text-blue-500"></i>
+                            </div>
+                        ) : profile ? (
+                            <div className="text-center">
+                                <div className="w-24 h-24 rounded-full bg-blue-500 flex items-center justify-center mx-auto mb-4 text-white text-2xl font-bold">
+                                    {profile.profilePicture ? (
+                                        <img src={profile.profilePicture} alt="Profile" className="w-full h-full rounded-full object-cover" />
+                                    ) : (
+                                        profile.displayName?.charAt(0)?.toUpperCase()
+                                    )}
+                                </div>
+                                <h3 className="text-lg font-medium text-gray-800 dark:text-white mb-1">
+                                    {profile.displayName}
+                                </h3>
+                                <p className="text-gray-500 dark:text-gray-400 mb-2">@{profile.username}</p>
+                                {profile.bio && (
+                                    <p className="text-gray-600 dark:text-gray-300 mb-4">{profile.bio}</p>
+                                )}
+                                <div className="text-sm text-gray-500 dark:text-gray-400">
+                                    {profile.isOnline ? (
+                                        <span className="text-green-500">Online</span>
+                                    ) : (
+                                        <span>Last seen {formatDate(profile.lastSeen)} at {formatTime(profile.lastSeen)}</span>
+                                    )}
+                                </div>
+                            </div>
+                        ) : (
+                            <div className="text-center py-8 text-gray-500">
+                                Profile not found
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        };
+
+        // Chat List Component
+        const ChatList = ({ chats, onChatSelect, currentUser, onUserSearch }) => {
+            const [searchQuery, setSearchQuery] = useState('');
+            const [searchResults, setSearchResults] = useState([]);
+            const [searching, setSearching] = useState(false);
+
+            const searchUsers = async (query) => {
+                if (!query.trim()) {
+                    setSearchResults([]);
+                    return;
+                }
+
+                setSearching(true);
+                try {
+                    const usersRef = db.collection('users');
+                    const querySnapshot = await usersRef
+                        .where('username', '>=', query.toLowerCase())
+                        .where('username', '<=', query.toLowerCase() + '\uf8ff')
+                        .limit(10)
+                        .get();
+
+                    const results = [];
+                    querySnapshot.forEach((doc) => {
+                        if (doc.id !== currentUser.uid) {
+                            results.push({ id: doc.id, ...doc.data() });
+                        }
+                    });
+
+                    setSearchResults(results);
+                } catch (error) {
+                    console.error('Error searching users:', error);
+                }
+                setSearching(false);
+            };
+
+            useEffect(() => {
+                const timeoutId = setTimeout(() => {
+                    searchUsers(searchQuery);
+                }, 300);
+                return () => clearTimeout(timeoutId);
+            }, [searchQuery]);
+
+            const createOrOpenChat = async (otherUser) => {
+                try {
+                    // Check if chat already exists
+                    const existingChatQuery = await db.collection('chats')
+                        .where('type', '==', 'direct')
+                        .where('participants', 'array-contains', currentUser.uid)
+                        .get();
+
+                    let existingChat = null;
+                    existingChatQuery.forEach((doc) => {
+                        const data = doc.data();
+                        if (data.participants.includes(otherUser.id)) {
+                            existingChat = { id: doc.id, ...data };
+                        }
+                    });
+
+                    if (existingChat) {
+                        onChatSelect(existingChat);
+                    } else {
+                        // Create new chat
+                        const chatData = {
+                            type: 'direct',
+                            participants: [currentUser.uid, otherUser.id],
+                            participantDetails: {
+                                [currentUser.uid]: {
+                                    displayName: currentUser.displayName,
+                                    profilePicture: currentUser.photoURL || ''
+                                },
+                                [otherUser.id]: {
+                                    displayName: otherUser.displayName,
+                                    profilePicture: otherUser.profilePicture || ''
+                                }
+                            },
+                            createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+                            autoDeleteAt: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000), // 3 days
+                            lastMessage: null
+                        };
+
+                        const chatRef = await db.collection('chats').add(chatData);
+                        const newChat = { id: chatRef.id, ...chatData };
+                        onChatSelect(newChat);
+                    }
+                    setSearchQuery('');
+                    setSearchResults([]);
+                } catch (error) {
+                    console.error('Error creating/opening chat:', error);
+                }
+            };
+
+            return (
+                <div className="w-full md:w-80 bg-white dark:bg-gray-800 border-r border-gray-200 dark:border-gray-700 flex flex-col">
+                    <div className="p-4 border-b border-gray-200 dark:border-gray-700">
+                        <div className="flex items-center justify-between mb-4">
+                            <h1 className="text-xl font-bold text-gray-800 dark:text-white">Chats</h1>
+                            <button className="text-gray-500 hover:text-gray-700 dark:text-gray-400">
+                                <i className="fas fa-ellipsis-v"></i>
+                            </button>
+                        </div>
+                        
+                        <div className="relative">
+                            <input
+                                type="text"
+                                placeholder="Search users..."
+                                value={searchQuery}
+                                onChange={(e) => setSearchQuery(e.target.value)}
+                                className="w-full px-4 py-2 bg-gray-100 dark:bg-gray-700 border-none rounded-full text-gray-800 dark:text-white placeholder-gray-500 dark:placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            />
+                            <i className="fas fa-search absolute right-4 top-3 text-gray-400"></i>
+                        </div>
+                    </div>
+
+                    <div className="flex-1 overflow-y-auto chat-scrollbar">
+                        {searchQuery && (
+                            <div className="p-4">
+                                <h3 className="text-sm font-medium text-gray-500 dark:text-gray-400 mb-2">
+                                    Search Results
+                                </h3>
+                                {searching ? (
+                                    <div className="flex items-center justify-center py-4">
+                                        <i className="fas fa-spinner fa-spin text-blue-500"></i>
+                                    </div>
+                                ) : searchResults.length > 0 ? (
+                                    <div className="space-y-2">
+                                        {searchResults.map((user) => (
+                                            <div
+                                                key={user.id}
+                                                onClick={() => createOrOpenChat(user)}
+                                                className="flex items-center p-3 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer"
+                                            >
+                                                <div className="w-10 h-10 rounded-full bg-blue-500 flex items-center justify-center text-white font-medium mr-3">
+                                                    {user.profilePicture ? (
+                                                        <img src={user.profilePicture} alt="Profile" className="w-full h-full rounded-full object-cover" />
+                                                    ) : (
+                                                        user.displayName?.charAt(0)?.toUpperCase()
+                                                    )}
+                                                </div>
+                                                <div className="flex-1">
+                                                    <h4 className="font-medium text-gray-800 dark:text-white">
+                                                        {user.displayName}
+                                                    </h4>
+                                                    <p className="text-sm text-gray-500 dark:text-gray-400">
+                                                        @{user.username}
+                                                    </p>
+                                                </div>
+                                                {user.isOnline && (
+                                                    <div className="w-2 h-2 bg-green-500 rounded-full"></div>
+                                                )}
+                                            </div>
+                                        ))}
+                                    </div>
+                                ) : (
+                                    <p className="text-gray-500 dark:text-gray-400 text-sm">No users found</p>
+                                )}
+                            </div>
+                        )}
+
+                        {!searchQuery && (
+                            <div className="p-4">
+                                <h3 className="text-sm font-medium text-gray-500 dark:text-gray-400 mb-2">
+                                    Recent Chats
+                                </h3>
+                                {chats.length > 0 ? (
+                                    <div className="space-y-1">
+                                        {chats.map((chat) => {
+                                            const otherParticipant = chat.participants.find(p => p !== currentUser.uid);
+                                            const otherUser = chat.participantDetails?.[otherParticipant];
+                                            
+                                            return (
+                                                <div
+                                                    key={chat.id}
+                                                    onClick={() => onChatSelect(chat)}
+                                                    className="flex items-center p-3 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer"
+                                                >
+                                                    <div className="w-12 h-12 rounded-full bg-blue-500 flex items-center justify-center text-white font-medium mr-3">
+                                                        {otherUser?.profilePicture ? (
+                                                            <img src={otherUser.profilePicture} alt="Profile" className="w-full h-full rounded-full object-cover" />
+                                                        ) : (
+                                                            otherUser?.displayName?.charAt(0)?.toUpperCase() || '?'
+                                                        )}
+                                                    </div>
+                                                    <div className="flex-1 min-w-0">
+                                                        <div className="flex items-center justify-between">
+                                                            <h4 className="font-medium text-gray-800 dark:text-white truncate">
+                                                                {otherUser?.displayName || 'Unknown User'}
+                                                            </h4>
+                                                            {chat.lastMessage && (
+                                                                <span className="text-xs text-gray-500 dark:text-gray-400">
+                                                                    {formatTime(chat.lastMessage.timestamp)}
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        {chat.lastMessage && (
+                                                            <p className="text-sm text-gray-500 dark:text-gray-400 truncate">
+                                                                {chat.lastMessage.content}
+                                                            </p>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                ) : (
+                                    <div className="text-center py-8 text-gray-500 dark:text-gray-400">
+                                        <i className="fas fa-comments text-4xl mb-4"></i>
+                                        <p>No chats yet</p>
+                                        <p className="text-sm">Search for users to start chatting</p>
+                                    </div>
+                                )}
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        };
+
+        // Message Component
+        const Message = ({ message, isOwn, onReaction, onReply, showProfile }) => {
+            const [showMenu, setShowMenu] = useState(false);
+            const [showReactions, setShowReactions] = useState(false);
+
+            const reactions = ['👍', '❤️', '😂', '😮', '😢', '😡'];
+
+            const handleReaction = (emoji) => {
+                onReaction(message.id, emoji);
+                setShowReactions(false);
+            };
+
+            return (
+                <div className={`flex mb-4 ${isOwn ? 'justify-end' : 'justify-start'} message-bubble`}>
+                    <div className={`max-w-xs lg:max-w-md ${isOwn ? 'order-2' : 'order-1'}`}>
+                        {message.replyTo && (
+                            <div className="mb-2 p-2 border-l-2 border-gray-300 bg-gray-50 dark:bg-gray-700 rounded text-xs">
+                                <span className="text-gray-500 dark:text-gray-400">Replying to:</span>
+                                <p className="text-gray-600 dark:text-gray-300 truncate">{message.replyTo.content}</p>
+                            </div>
+                        )}
+                        
+                        <div
+                            className={`relative px-4 py-2 rounded-lg ${
+                                isOwn 
+                                    ? 'bg-blue-500 text-white' 
+                                    : 'bg-gray-100 dark:bg-gray-700 text-gray-800 dark:text-white'
+                            }`}
+                            onContextMenu={(e) => {
+                                e.preventDefault();
+                                setShowMenu(!showMenu);
+                            }}
+                        >
+                            {message.type === 'text' && <p>{message.content}</p>}
+                            {message.type === 'image' && (
+                                <div>
+                                    <img 
+                                        src={message.fileUrl} 
+                                        alt="Shared image" 
+                                        className="max-w-full h-auto rounded cursor-pointer"
+                                        onClick={() => window.open(message.fileUrl, '_blank')}
+                                    />
+                                    {message.content && <p className="mt-2">{message.content}</p>}
+                                </div>
+                            )}
+                            {message.type === 'file' && (
+                                <div className="flex items-center space-x-3">
+                                    <div className="bg-white bg-opacity-20 rounded p-2">
+                                        <i className="fas fa-file text-lg"></i>
+                                    </div>
+                                    <div>
+                                        <p className="font-medium">{message.fileName}</p>
+                                        <p className="text-sm opacity-75">
+                                            {(message.fileSize / 1024 / 1024).toFixed(1)} MB
+                                        </p>
+                                    </div>
+                                    <a 
+                                        href={message.fileUrl} 
+                                        download={message.fileName}
+                                        className="text-white hover:underline"
+                                    >
+                                        <i className="fas fa-download"></i>
+                                    </a>
+                                </div>
+                            )}
+
+                            <div className="flex items-center justify-between mt-1">
+                                <span className="text-xs opacity-75">
+                                    {formatTime(message.timestamp)}
+                                </span>
+                                {isOwn && message.readBy && (
+                                    <div className="text-xs opacity-75">
+                                        <i className={`fas ${message.readBy.length > 1 ? 'fa-check-double text-blue-200' : 'fa-check'}`}></i>
+                                    </div>
+                                )}
+                            </div>
+
+                            {Object.keys(message.reactions || {}).length > 0 && (
+                                <div className="flex flex-wrap mt-2 gap-1">
+                                    {Object.entries(message.reactions).map(([emoji, users]) => (
+                                        <button
+                                            key={emoji}
+                                            onClick={() => handleReaction(emoji)}
+                                            className="bg-white bg-opacity-20 px-2 py-1 rounded-full text-xs hover:bg-opacity-30"
+                                        >
+                                            {emoji} {users.length}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+
+                            {showMenu && (
+                                <div className="absolute top-0 right-0 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-lg shadow-lg z-10 py-1">
+                                    <button
+                                        onClick={() => {
+                                            setShowReactions(true);
+                                            setShowMenu(false);
+                                        }}
+                                        className="block w-full text-left px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-700"
+                                    >
+                                        <i className="fas fa-smile mr-2"></i>React
+                                    </button>
+                                    <button
+                                        onClick={() => {
+                                            onReply(message);
+                                            setShowMenu(false);
+                                        }}
+                                        className="block w-full text-left px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-700"
+                                    >
+                                        <i className="fas fa-reply mr-2"></i>Reply
+                                    </button>
+                                    {isOwn && (
+                                        <button className="block w-full text-left px-4 py-2 text-sm hover:bg-gray-100 dark:hover:bg-gray-700 text-red-600">
+                                            <i className="fas fa-trash mr-2"></i>Delete
+                                        </button>
+                                    )}
+                                </div>
+                            )}
+
+                            {showReactions && (
+                                <div className="absolute bottom-full right-0 mb-2 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-600 rounded-lg shadow-lg p-2 flex space-x-1">
+                                    {reactions.map((emoji) => (
+                                        <button
+                                            key={emoji}
+                                            onClick={() => handleReaction(emoji)}
+                                            className="hover:bg-gray-100 dark:hover:bg-gray-700 p-1 rounded text-lg"
+                                        >
+                                            {emoji}
+                                        </button>
+                                    ))}
+                                    <button
+                                        onClick={() => setShowReactions(false)}
+                                        className="text-gray-400 hover:text-gray-600 p-1"
+                                    >
+                                        <i className="fas fa-times"></i>
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // Chat Window Component
+        const ChatWindow = ({ chat, currentUser, onBack }) => {
+            const [messages, setMessages] = useState([]);
+            const [newMessage, setNewMessage] = useState('');
+            const [loading, setLoading] = useState(true);
+            const [typing, setTyping] = useState(false);
+            const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+            const [replyingTo, setReplyingTo] = useState(null);
+            const [uploadProgress, setUploadProgress] = useState(null);
+            const [dragOver, setDragOver] = useState(false);
+            const [showProfileModal, setShowProfileModal] = useState(false);
+            const [profileUser, setProfileUser] = useState(null);
+            
+            const messagesEndRef = useRef(null);
+            const fileInputRef = useRef(null);
+            const typingTimeoutRef = useRef(null);
+
+            const otherParticipant = chat.participants.find(p => p !== currentUser.uid);
+            const otherUser = chat.participantDetails?.[otherParticipant];
+
+            const emojis = ['😀', '😂', '😍', '🥺', '😭', '😡', '👍', '👎', '❤️', '🔥', '💯', '🎉'];
+
+            useEffect(() => {
+                if (!chat?.id) return;
+
+                const unsubscribe = db.collection(`chats/${chat.id}/messages`)
+                    .orderBy('timestamp', 'asc')
+                    .onSnapshot((snapshot) => {
+                        const newMessages = snapshot.docs.map(doc => ({
+                            id: doc.id,
+                            ...doc.data()
+                        }));
+                        setMessages(newMessages);
+                        setLoading(false);
+                    });
+
+                return unsubscribe;
+            }, [chat?.id]);
+
+            useEffect(() => {
+                scrollToBottom();
+            }, [messages]);
+
+            const scrollToBottom = () => {
+                messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+            };
+
+            const handleSendMessage = async () => {
+                if (!newMessage.trim() && !replyingTo) return;
+
+                const messageData = {
+                    senderId: currentUser.uid,
+                    content: newMessage.trim(),
+                    type: 'text',
+                    timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+                    readBy: [currentUser.uid],
+                    reactions: {},
+                    replyTo: replyingTo ? {
+                        messageId: replyingTo.id,
+                        content: replyingTo.content,
+                        senderName: replyingTo.senderId === currentUser.uid ? 'You' : otherUser?.displayName
+                    } : null
+                };
+
+                try {
+                    await db.collection(`chats/${chat.id}/messages`).add(messageData);
+                    
+                    // Update last message in chat
+                    await db.collection('chats').doc(chat.id).update({
+                        lastMessage: {
+                            content: newMessage.trim(),
+                            timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+                            senderId: currentUser.uid
+                        }
+                    });
+
+                    setNewMessage('');
+                    setReplyingTo(null);
+                } catch (error) {
+                    console.error('Error sending message:', error);
+                }
+            };
+
+            const handleFileUpload = async (files) => {
+                const file = files[0];
+                if (!file) return;
+
+                setUploadProgress(0);
+                const storageRef = storage.ref(`chats/${chat.id}/${Date.now()}_${file.name}`);
+                const uploadTask = storageRef.put(file);
+
+                uploadTask.on('state_changed', 
+                    (snapshot) => {
+                        const progress = (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
+                        setUploadProgress(progress);
+                    }, 
+                    (error) => {
+                        console.error('Upload error:', error);
+                        setUploadProgress(null);
+                    }, 
+                    async () => {
+                        const downloadURL = await uploadTask.snapshot.ref.getDownloadURL();
+                        
+                        const messageData = {
+                            senderId: currentUser.uid,
+                            content: '',
+                            type: file.type.startsWith('image/') ? 'image' : 'file',
+                            fileUrl: downloadURL,
+                            fileName: file.name,
+                            fileSize: file.size,
+                            timestamp: firebase.firestore.FieldValue.serverTimestamp(),
+                            readBy: [currentUser.uid],
+                            reactions: {}
+                        };
+
+                        await db.collection(`chats/${chat.id}/messages`).add(messageData);
+                        setUploadProgress(null);
+                    }
+                );
+            };
+
+            const handleReaction = async (messageId, emoji) => {
+                const messageRef = db.collection(`chats/${chat.id}/messages`).doc(messageId);
+                const messageDoc = await messageRef.get();
+                
+                if (messageDoc.exists) {
+                    const data = messageDoc.data();
+                    const reactions = data.reactions || {};
+                    
+                    if (reactions[emoji]) {
+                        if (reactions[emoji].includes(currentUser.uid)) {
+                            reactions[emoji] = reactions[emoji].filter(uid => uid !== currentUser.uid);
+                            if (reactions[emoji].length === 0) {
+                                delete reactions[emoji];
+                            }
+                        } else {
+                            reactions[emoji].push(currentUser.uid);
+                        }
+                    } else {
+                        reactions[emoji] = [currentUser.uid];
+                    }
+                    
+                    await messageRef.update({ reactions });
+                }
+            };
+
+            const handleReply = (message) => {
+                setReplyingTo(message);
+            };
+
+            const handleTyping = () => {
+                if (!typing) {
+                    setTyping(true);
+                    // In a real app, you'd send typing status to other users
+                }
+                
+                clearTimeout(typingTimeoutRef.current);
+                typingTimeoutRef.current = setTimeout(() => {
+                    setTyping(false);
+                }, 1000);
+            };
+
+            const handleDragOver = (e) => {
+                e.preventDefault();
+                setDragOver(true);
+            };
+
+            const handleDragLeave = (e) => {
+                e.preventDefault();
+                setDragOver(false);
+            };
+
+            const handleDrop = (e) => {
+                e.preventDefault();
+                setDragOver(false);
+                const files = Array.from(e.dataTransfer.files);
+                handleFileUpload(files);
+            };
+
+            const showProfile = (user) => {
+                setProfileUser(user);
+                setShowProfileModal(true);
+            };
+
+            if (loading) {
+                return (
+                    <div className="flex-1 flex items-center justify-center">
+                        <i className="fas fa-spinner fa-spin text-2xl text-blue-500"></i>
+                    </div>
+                );
+            }
+
+            return (
+                <div className={`flex-1 flex flex-col bg-gray-50 dark:bg-gray-900 ${dragOver ? 'file-drop-zone drag-over' : ''}`}
+                     onDragOver={handleDragOver}
+                     onDragLeave={handleDragLeave}
+                     onDrop={handleDrop}>
+                    
+                    {/* Chat Header */}
+                    <div className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 px-4 py-3">
+                        <div className="flex items-center justify-between">
+                            <div className="flex items-center">
+                                <button 
+                                    onClick={onBack}
+                                    className="md:hidden mr-3 text-gray-500 hover:text-gray-700"
+                                >
+                                    <i className="fas fa-arrow-left"></i>
+                                </button>
+                                <div 
+                                    className="w-10 h-10 rounded-full bg-blue-500 flex items-center justify-center text-white font-medium mr-3 cursor-pointer"
+                                    onClick={() => showProfile({ uid: otherParticipant, ...otherUser })}
+                                >
+                                    {otherUser?.profilePicture ? (
+                                        <img src={otherUser.profilePicture} alt="Profile" className="w-full h-full rounded-full object-cover" />
+                                    ) : (
+                                        otherUser?.displayName?.charAt(0)?.toUpperCase() || '?'
+                                    )}
+                                </div>
+                                <div>
+                                    <h3 className="font-medium text-gray-800 dark:text-white">
+                                        {otherUser?.displayName || 'Unknown User'}
+                                    </h3>
+                                    <p className="text-sm text-gray-500 dark:text-gray-400">
+                                        {typing ? 'typing...' : 'Online'}
+                                    </p>
+                                </div>
+                            </div>
+                            <div className="flex items-center space-x-2">
+                                <button className="p-2 text-gray-500 hover:text-gray-700 dark:text-gray-400">
+                                    <i className="fas fa-video"></i>
+                                </button>
+                                <button className="p-2 text-gray-500 hover:text-gray-700 dark:text-gray-400">
+                                    <i className="fas fa-phone"></i>
+                                </button>
+                                <button className="p-2 text-gray-500 hover:text-gray-700 dark:text-gray-400">
+                                    <i className="fas fa-ellipsis-v"></i>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Messages */}
+                    <div className="flex-1 overflow-y-auto chat-scrollbar p-4">
+                        {messages.length === 0 ? (
+                            <div className="flex items-center justify-center h-full text-gray-500 dark:text-gray-400">
+                                <div className="text-center">
+                                    <i className="fas fa-comments text-4xl mb-4"></i>
+                                    <p>Start your conversation with {otherUser?.displayName}</p>
+                                </div>
+                            </div>
+                        ) : (
+                            <>
+                                {messages.map((message) => (
+                                    <Message
+                                        key={message.id}
+                                        message={message}
+                                        isOwn={message.senderId === currentUser.uid}
+                                        onReaction={handleReaction}
+                                        onReply={handleReply}
+                                        showProfile={showProfile}
+                                    />
+                                ))}
+                                <div ref={messagesEndRef} />
+                            </>
+                        )}
+                    </div>
+
+                    {/* Upload Progress */}
+                    {uploadProgress !== null && (
+                        <div className="px-4 py-2 bg-blue-50 dark:bg-blue-900">
+                            <div className="flex items-center">
+                                <div className="flex-1">
+                                    <div className="bg-blue-200 dark:bg-blue-700 rounded-full h-2">
+                                        <div 
+                                            className="bg-blue-500 h-2 rounded-full transition-all duration-300"
+                                            style={{ width: `${uploadProgress}%` }}
+                                        ></div>
+                                    </div>
+                                </div>
+                                <span className="ml-2 text-sm text-blue-600 dark:text-blue-400">
+                                    {Math.round(uploadProgress)}%
+                                </span>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Reply Preview */}
+                    {replyingTo && (
+                        <div className="px-4 py-2 bg-gray-100 dark:bg-gray-700 border-b border-gray-200 dark:border-gray-600">
+                            <div className="flex items-center justify-between">
+                                <div className="flex items-center">
+                                    <div className="w-1 h-10 bg-blue-500 rounded mr-3"></div>
+                                    <div>
+                                        <p className="text-xs text-gray-500 dark:text-gray-400">
+                                            Replying to {replyingTo.senderId === currentUser.uid ? 'yourself' : otherUser?.displayName}
+                                        </p>
+                                        <p className="text-sm text-gray-700 dark:text-gray-300 truncate">
+                                            {replyingTo.content}
+                                        </p>
+                                    </div>
+                                </div>
+                                <button 
+                                    onClick={() => setReplyingTo(null)}
+                                    className="text-gray-400 hover:text-gray-600"
+                                >
+                                    <i className="fas fa-times"></i>
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Message Input */}
+                    <div className="bg-white dark:bg-gray-800 border-t border-gray-200 dark:border-gray-700 p-4">
+                        <div className="flex items-center space-x-3">
+                            <input
+                                type="file"
+                                ref={fileInputRef}
+                                onChange={(e) => handleFileUpload(e.target.files)}
+                                className="hidden"
+                                accept="image/*,video/*,.pdf,.doc,.docx,.txt"
+                            />
+                            
+                            <button 
+                                onClick={() => fileInputRef.current?.click()}
+                                className="p-2 text-gray-500 hover:text-gray-700 dark:text-gray-400"
+                            >
+                                <i className="fas fa-paperclip"></i>
+                            </button>
+
+                            <div className="flex-1 relative">
+                                <input
+                                    type="text"
+                                    value={newMessage}
+                                    onChange={(e) => {
+                                        setNewMessage(e.target.value);
+                                        handleTyping();
+                                    }}
+                                    onKeyPress={(e) => {
+                                        if (e.key === 'Enter' && !e.shiftKey) {
+                                            e.preventDefault();
+                                            handleSendMessage();
+                                        }
+                                    }}
+                                    placeholder="Type a message..."
+                                    className="w-full px-4 py-2 bg-gray-100 dark:bg-gray-700 border-none rounded-full text-gray-800 dark:text-white placeholder-gray-500 dark:placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                />
+                                
+                                <button
+                                    onClick={() => setShowEmojiPicker(!showEmojiPicker)}
+                                    className="absolute right-3 top-2.5 text-gray-500 hover:text-gray-700 dark:text-gray-400"
+                                >
+                                    <i className="fas fa-smile"></i>
+                                </button>
+
+                                {showEmojiPicker && (
+                                    <div className="emoji-picker">
+                                        {emojis.map((emoji) => (
+                                            <button
+                                                key={emoji}
+                                                onClick={() => {
+                                                    setNewMessage(newMessage + emoji);
+                                                    setShowEmojiPicker(false);
+                                                }}
+                                                className="hover:bg-gray-100 dark:hover:bg-gray-600 p-1 rounded text-lg"
+                                            >
+                                                {emoji}
+                                            </button>
+                                        ))}
+                                    </div>
+                                )}
+                            </div>
+
+                            <button
+                                onClick={handleSendMessage}
+                                disabled={!newMessage.trim() && !replyingTo}
+                                className="p-2 bg-blue-500 text-white rounded-full hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                                <i className="fas fa-paper-plane"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <ProfileModal
+                        isOpen={showProfileModal}
+                        onClose={() => setShowProfileModal(false)}
+                        user={profileUser}
+                        currentUser={currentUser}
+                    />
+                </div>
+            );
+        };
+
+        // Main App Component
+        const ChatApp = () => {
+            const [user, setUser] = useState(null);
+            const [chats, setChats] = useState([]);
+            const [selectedChat, setSelectedChat] = useState(null);
+            const [loading, setLoading] = useState(true);
+            const [darkMode, setDarkMode] = useState(false);
+            const [showMobileChat, setShowMobileChat] = useState(false);
+
+            useEffect(() => {
+                const unsubscribe = auth.onAuthStateChanged((user) => {
+                    if (user) {
+                        setUser(user);
+                        updateUserOnlineStatus(user.uid, true);
+                        loadUserChats(user.uid);
+                    } else {
+                        setUser(null);
+                        setChats([]);
+                    }
+                    setLoading(false);
+                });
+
+                return unsubscribe;
+            }, []);
+
+            useEffect(() => {
+                if (darkMode) {
+                    document.documentElement.classList.add('dark');
+                } else {
+                    document.documentElement.classList.remove('dark');
+                }
+            }, [darkMode]);
+
+            const updateUserOnlineStatus = async (userId, isOnline) => {
+                try {
+                    await db.collection('users').doc(userId).update({
+                        isOnline,
+                        lastSeen: firebase.firestore.FieldValue.serverTimestamp()
+                    });
+                } catch (error) {
+                    console.error('Error updating online status:', error);
+                }
+            };
+
+            const loadUserChats = (userId) => {
+                const unsubscribe = db.collection('chats')
+                    .where('participants', 'array-contains', userId)
+                    .orderBy('createdAt', 'desc')
+                    .onSnapshot((snapshot) => {
+                        const userChats = snapshot.docs.map(doc => ({
+                            id: doc.id,
+                            ...doc.data()
+                        }));
+                        setChats(userChats);
+                    });
+
+                return unsubscribe;
+            };
+
+            const handleChatSelect = (chat) => {
+                setSelectedChat(chat);
+                setShowMobileChat(true);
+            };
+
+            const handleBackToChats = () => {
+                setShowMobileChat(false);
+                setSelectedChat(null);
+            };
+
+            const handleSignOut = async () => {
+                try {
+                    if (user) {
+                        await updateUserOnlineStatus(user.uid, false);
+                    }
+                    await auth.signOut();
+                } catch (error) {
+                    console.error('Error signing out:', error);
+                }
+            };
+
+            if (loading) {
+                return (
+                    <div className="min-h-screen bg-gray-100 dark:bg-gray-900 flex items-center justify-center">
+                        <div className="text-center">
+                            <i className="fas fa-spinner fa-spin text-4xl text-blue-500 mb-4"></i>
+                            <p className="text-gray-600 dark:text-gray-400">Loading ChatApp...</p>
+                        </div>
+                    </div>
+                );
+            }
+
+            if (!user) {
+                return <AuthScreen onAuth={setUser} />;
+            }
+
+            return (
+                <div className="min-h-screen bg-gray-100 dark:bg-gray-900">
+                    {/* Top Bar */}
+                    <div className="bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 px-4 py-3 flex items-center justify-between">
+                        <div className="flex items-center">
+                            <div className="bg-blue-500 text-white rounded-full w-8 h-8 flex items-center justify-center mr-3">
+                                <i className="fas fa-comments"></i>
+                            </div>
+                            <h1 className="text-xl font-bold text-gray-800 dark:text-white">ChatApp</h1>
+                        </div>
+                        
+                        <div className="flex items-center space-x-3">
+                            <button
+                                onClick={() => setDarkMode(!darkMode)}
+                                className="p-2 text-gray-500 hover:text-gray-700 dark:text-gray-400"
+                            >
+                                <i className={`fas ${darkMode ? 'fa-sun' : 'fa-moon'}`}></i>
+                            </button>
+                            
+                            <div className="flex items-center">
+                                <div className="w-8 h-8 rounded-full bg-blue-500 flex items-center justify-center text-white text-sm font-medium mr-2">
+                                    {user.photoURL ? (
+                                        <img src={user.photoURL} alt="Profile" className="w-full h-full rounded-full object-cover" />
+                                    ) : (
+                                        user.displayName?.charAt(0)?.toUpperCase()
+                                    )}
+                                </div>
+                                <span className="text-sm text-gray-700 dark:text-gray-300 hidden sm:inline">
+                                    {user.displayName}
+                                </span>
+                            </div>
+                            
+                            <button
+                                onClick={handleSignOut}
+                                className="p-2 text-gray-500 hover:text-gray-700 dark:text-gray-400"
+                                title="Sign Out"
+                            >
+                                <i className="fas fa-sign-out-alt"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div className="flex h-[calc(100vh-64px)]">
+                        {/* Chat List - Hidden on mobile when chat is selected */}
+                        <div className={`${showMobileChat ? 'hidden md:flex' : 'flex'} flex-shrink-0`}>
+                            <ChatList 
+                                chats={chats}
+                                onChatSelect={handleChatSelect}
+                                currentUser={user}
+                            />
+                        </div>
+
+                        {/* Chat Window */}
+                        {selectedChat ? (
+                            <div className={`${showMobileChat ? 'flex' : 'hidden md:flex'} flex-1`}>
+                                <ChatWindow 
+                                    chat={selectedChat}
+                                    currentUser={user}
+                                    onBack={handleBackToChats}
+                                />
+                            </div>
+                        ) : (
+                            <div className="hidden md:flex flex-1 items-center justify-center bg-gray-50 dark:bg-gray-900">
+                                <div className="text-center text-gray-500 dark:text-gray-400">
+                                    <i className="fas fa-comments text-6xl mb-4"></i>
+                                    <h2 className="text-2xl font-medium mb-2">Welcome to ChatApp</h2>
+                                    <p>Select a chat to start messaging</p>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        };
+
+        // Render the app
+        ReactDOM.render(<ChatApp />, document.getElementById('root'));
+    </script>
+</body>
+</html>
